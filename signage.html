@@ -30,12 +30,13 @@
       justify-content:space-between;
       align-items:center;
       gap:12px;
+      flex-wrap:wrap;
     }
 
     .signage-grid {
       display:grid;
       grid-template-columns:
-        repeat(auto-fit,minmax(320px,1fr));
+        repeat(auto-fit,minmax(min(320px,100%),1fr));
       gap:18px;
     }
 
@@ -68,6 +69,20 @@
       color:#475569;
     }
 
+    .sign-qr {
+      display:flex;
+      justify-content:center;
+      margin:22px 0;
+    }
+
+    /* The QR is a vector image: it stays razor sharp at any print size. */
+    .sign-qr svg {
+      width:220px;
+      height:220px;
+      display:block;
+      background:#fff;
+    }
+
     .print-btn {
       width:100%;
       padding:14px;
@@ -77,6 +92,7 @@
       color:white;
       font-weight:800;
       cursor:pointer;
+      min-height:48px;
     }
 
     .back-btn {
@@ -85,6 +101,93 @@
       border-radius:8px;
       font-weight:800;
       cursor:pointer;
+      min-height:44px;
+    }
+
+    .print-tip {
+      color:#cbd5e1;
+      font-size:13px;
+      margin-top:14px;
+      text-align:center;
+    }
+
+    /* The poster that is printed. It exists only for printing. */
+    #printPoster {
+      display:none;
+    }
+
+    @page {
+      size: letter portrait;
+      margin: 0.4in;
+    }
+
+    @media print {
+      /* Print ONLY the poster: hide the whole page, show the poster. */
+      html, body {
+        background:#fff !important;
+        margin:0 !important;
+        padding:0 !important;
+      }
+
+      .signage-wrap {
+        display:none !important;
+      }
+
+      #printPoster {
+        display:flex !important;
+        flex-direction:column;
+        align-items:center;
+        justify-content:center;
+        text-align:center;
+        box-sizing:border-box;
+        width:100%;
+        height:10.1in;               /* letter 11in - 2 x 0.4in margin - slack */
+        border:4px solid #111827;
+        padding:0.35in;
+        font-family:Arial, Helvetica, sans-serif;
+        color:#111827;
+        page-break-inside:avoid;
+        break-inside:avoid;
+        overflow:hidden;
+      }
+
+      #printPoster .poster-title {
+        font-size:46px;
+        line-height:1.1;
+        font-weight:900;
+        margin:0 0 0.15in;
+      }
+
+      #printPoster .poster-sub {
+        font-size:28px;
+        font-weight:800;
+        margin:0 0 0.1in;
+      }
+
+      #printPoster .poster-qr svg {
+        width:5.4in;
+        height:5.4in;
+        display:block;
+        margin:0.15in auto;
+      }
+
+      #printPoster .poster-line {
+        font-size:30px;
+        font-weight:700;
+        margin:0.12in 0 0;
+      }
+
+      #printPoster .poster-url {
+        font-size:15px;
+        color:#374151;
+        margin-top:0.12in;
+        word-break:break-all;
+      }
+
+      * {
+        -webkit-print-color-adjust:exact;
+        print-color-adjust:exact;
+      }
     }
   </style>
 </head>
@@ -118,13 +221,7 @@
           <div>
             <h2>ENGINEERING HELP REQUEST</h2>
 
-            <div id="helpQr"
-              style="
-                display:flex;
-                justify-content:center;
-                margin:22px 0;
-              ">
-            </div>
+            <div id="helpQr" class="sign-qr"></div>
 
             <p>
               Scan to request Engineering assistance
@@ -152,13 +249,7 @@
               TRIAX / TAC-12
             </div>
 
-            <div id="cableQr"
-              style="
-                display:flex;
-                justify-content:center;
-                margin:22px 0;
-              ">
-            </div>
+            <div id="cableQr" class="sign-qr"></div>
 
             <p>
               Scan to take or return cable
@@ -174,172 +265,127 @@
 
     </div>
 
+    <div class="print-tip">
+      Prints one full US Letter page, portrait. If your browser offers
+      "Headers and footers", turn it off for a clean sign.
+    </div>
+
   </div>
 
-  <iframe id="printFrame"
-    title="Sign print output"
-    aria-hidden="true"
-    style="
-      position:fixed;
-      right:0;
-      bottom:0;
-      width:0;
-      height:0;
-      border:0;
-      visibility:hidden;
-    ">
-  </iframe>
+  <!-- Filled in by printSign() and shown only while printing. -->
+  <div id="printPoster" aria-hidden="true"></div>
 
 
   <script src="qrcode.min.js"></script>
 
   <script>
-    const helpUrl =
-      "https://tonytheguitargeek-lab.github.io/truck-help/";
-
-    const cableUrl =
-      "https://tonytheguitargeek-lab.github.io/truck-help/cables.html";
-
-    new QRCode(
-      document.getElementById("helpQr"),
-      {
-        text: helpUrl,
-        width: 190,
-        height: 190
+    const SIGNS = {
+      help: {
+        title: "ENGINEERING HELP REQUEST",
+        sub: "",
+        line: "Scan to request Engineering assistance",
+        qrId: "helpQr",
+        url: "https://tonytheguitargeek-lab.github.io/truck-help/"
+      },
+      cable: {
+        title: "CABLE CHECKOUT",
+        sub: "TRIAX / TAC-12",
+        line: "Scan to take or return cable",
+        qrId: "cableQr",
+        url: "https://tonytheguitargeek-lab.github.io/truck-help/cables.html"
       }
-    );
+    };
 
-    new QRCode(
-      document.getElementById("cableQr"),
-      {
-        text: cableUrl,
-        width: 190,
-        height: 190
+    // Builds a crisp vector (SVG) QR code from the library's module
+    // matrix, with the required 4-module quiet zone around it. Unlike the
+    // library's own small bitmap, this never blurs when enlarged for print.
+    function qrSvg(text) {
+      const holder = document.createElement("div");
+
+      const qr = new QRCode(holder, {
+        text: text,
+        width: 128,
+        height: 128,
+        correctLevel: QRCode.CorrectLevel.M
+      });
+
+      const model = qr._oQRCode;
+      const n = model.getModuleCount();
+      const quiet = 4;
+      const size = n + quiet * 2;
+
+      let path = "";
+
+      for (let r = 0; r < n; r++) {
+        let c = 0;
+
+        while (c < n) {
+          if (model.isDark(r, c)) {
+            let run = 1;
+
+            while (c + run < n && model.isDark(r, c + run)) {
+              run++;
+            }
+
+            path +=
+              "M" + (c + quiet) + " " + (r + quiet) +
+              "h" + run + "v1h-" + run + "z";
+
+            c += run;
+          } else {
+            c++;
+          }
+        }
       }
-    );
 
+      return (
+        '<svg xmlns="http://www.w3.org/2000/svg" ' +
+        'viewBox="0 0 ' + size + " " + size + '" ' +
+        'shape-rendering="crispEdges" role="img" ' +
+        'aria-label="QR code">' +
+        '<rect width="' + size + '" height="' + size + '" fill="#fff"/>' +
+        '<path d="' + path + '" fill="#000"/>' +
+        "</svg>"
+      );
+    }
+
+    Object.keys(SIGNS).forEach(key => {
+      document.getElementById(SIGNS[key].qrId).innerHTML =
+        qrSvg(SIGNS[key].url);
+    });
+
+    // Printed from THIS page using a print-only stylesheet (see @media
+    // print above), not from a hidden frame: hidden-frame printing is
+    // unreliable on Safari and iPhone/iPad (blank pages, the whole page,
+    // or an unsized frame). The poster is built, then the browser's own
+    // print dialog opens; everything else on the page is hidden for print.
     function printSign(type) {
-      const source =
-        type === "help"
-          ? document.getElementById("helpSign")
-          : document.getElementById("cableSign");
+      const sign = SIGNS[type];
 
-      if (!source) {
+      if (!sign) {
         return;
       }
 
-      // Printed from a persistent hidden iframe on this same page,
-      // not a new window/tab. The user never leaves QR Codes /
-      // Signage, so there is nothing to return from and nothing that
-      // depends on the browser allowing a script-opened window to
-      // close itself.
-      const frame =
-        document.getElementById("printFrame");
+      const poster = document.getElementById("printPoster");
 
-      const frameDoc =
-        frame.contentDocument ||
-        frame.contentWindow.document;
+      poster.innerHTML =
+        '<div class="poster-title">' + sign.title + "</div>" +
+        (sign.sub
+          ? '<div class="poster-sub">' + sign.sub + "</div>"
+          : "") +
+        '<div class="poster-qr">' + qrSvg(sign.url) + "</div>" +
+        '<div class="poster-line">' + sign.line + "</div>" +
+        '<div class="poster-url">' + sign.url + "</div>";
 
-      frameDoc.open();
-
-      frameDoc.write(`
-        <!DOCTYPE html>
-        <html>
-        <head>
-          <title>Truck Help Sign</title>
-
-          <style>
-            @page {
-              size: letter portrait;
-              margin: 0.35in;
-            }
-
-            body {
-              margin:0;
-              font-family:
-                Arial,
-                Helvetica,
-                sans-serif;
-              color:#111827;
-            }
-
-            .page {
-              width:100%;
-              min-height:10in;
-              box-sizing:border-box;
-              border:3px solid #111827;
-              display:flex;
-              align-items:center;
-              justify-content:center;
-              text-align:center;
-              padding:0.45in;
-            }
-
-            h2 {
-              font-size:38px;
-              margin:0 0 16px;
-            }
-
-            p {
-              font-size:24px;
-              margin:16px 0;
-            }
-
-            img,
-            canvas {
-              width:3.2in !important;
-              height:3.2in !important;
-            }
-
-            div {
-              box-sizing:border-box;
-            }
-
-            /*
-              iOS Safari / AirPrint only (true only under WebKit's iOS
-              print pipeline, false on desktop Safari and all Chrome/
-              Firefox/Edge). NOT physically verified on a real iPhone/
-              printer yet - kept isolated here so it can be adjusted
-              or removed without touching the desktop layout above.
-            */
-            @supports (-webkit-touch-callout: none) {
-              .page {
-                min-height:8.5in;
-                padding:0.38in;
-              }
-
-              h2 {
-                font-size:32px;
-              }
-
-              p {
-                font-size:20px;
-              }
-
-              img,
-              canvas {
-                width:2.72in !important;
-                height:2.72in !important;
-              }
-            }
-          </style>
-        </head>
-
-        <body>
-          <div class="page">
-            ${source.innerHTML}
-          </div>
-        </body>
-        </html>
-      `);
-
-      frameDoc.close();
-
-      setTimeout(() => {
-        frame.contentWindow.focus();
-        frame.contentWindow.print();
-      }, 300);
+      // Give the browser one frame to lay the poster out before printing.
+      requestAnimationFrame(() => {
+        setTimeout(() => window.print(), 50);
+      });
     }
+
+    window.addEventListener("afterprint", () => {
+      document.getElementById("printPoster").innerHTML = "";
+    });
   </script>
 
 </body>
