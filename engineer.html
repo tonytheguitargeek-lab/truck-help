@@ -4511,6 +4511,9 @@ async function openRequestDetail(requestId, backContext) {
     </div>
   `;
 
+  const loading = menuView.firstElementChild;
+  const movedOn = () => !loading.isConnected || menuView.classList.contains("hidden");
+
 
   const { data: request, error: requestError } =
     await sb
@@ -4518,6 +4521,11 @@ async function openRequestDetail(requestId, backContext) {
       .select("*")
       .eq("id", requestId)
       .single();
+
+
+  if (movedOn()) {
+    return;
+  }
 
 
   if (requestError) {
@@ -4654,6 +4662,11 @@ const fmt = value =>
       : request.status === "in-progress"
         ? "IN PROGRESS"
         : "OPEN";
+
+
+  if (movedOn()) {
+    return;
+  }
 
 
   menuView.innerHTML = `
@@ -6944,6 +6957,9 @@ function historyConfirmationLabel(value) {
 
 async function openCompleteFromHistory(requestId, source) {
 
+  // The screen the engineer tapped from, so a late reload cannot replace a different one.
+  const screen = menuView.firstElementChild;
+
   const { data: request, error: requestError } =
     await sb
       .from("Requests")
@@ -6958,7 +6974,7 @@ async function openCompleteFromHistory(requestId, source) {
 
   if (request.status === "complete") {
     alert("Request #" + request.id + " is already complete.");
-    await refreshAfterHistoryComplete(request.id, source);
+    await refreshAfterHistoryComplete(request.id, source, screen);
     return;
   }
 
@@ -7415,12 +7431,21 @@ async function completeFromHistoryImpl() {
   const source = ctx.source;
   historyComplete = null;
 
+  // The screen the engineer completed from. Reloading takes a while on a slow
+  // connection, and they may move on before it finishes.
+  const screen = menuView.firstElementChild;
+
   await loadRequests();
-  await refreshAfterHistoryComplete(request.id, source);
+  await refreshAfterHistoryComplete(request.id, source, screen);
 }
 
 
-async function refreshAfterHistoryComplete(requestId, source) {
+async function refreshAfterHistoryComplete(requestId, source, screen) {
+
+  // Gone to another screen: leave it alone. The completion is already saved.
+  if (screen && (!screen.isConnected || menuView.classList.contains("hidden"))) {
+    return;
+  }
 
   if (source === "detail") {
     await openRequestDetail(requestId);
