@@ -724,6 +724,13 @@ textarea {
   font-weight: bold;
 }
 
+/* Phone screens only (never print): 2 boxes per row so the labels fit */
+@media screen and (max-width: 520px) {
+  .report-totals {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 .report-category {
   margin-top: 22px;
 }
@@ -1748,8 +1755,8 @@ async function showActive() {
   activeView.classList.remove("hidden");
 
   await loadCurrentShow();
-  await loadDashboardCablesOut();
   await loadDashboardEngineeringLog();
+  await loadThingsToDoCount();
   await loadRequests();
 }
 
@@ -1768,7 +1775,7 @@ function renderActive() {
           START NEW SHOW
         </button>
 
-      
+        ${thingsToDoHomeButtonHtml()}
       </div>
     `;
     return;
@@ -1826,8 +1833,6 @@ function renderActive() {
       </div>
     </div>
 
-    ${dashboardCablesHtml()}
-
     ${dashboardEngineeringLogHtml()}
 
     <button class="primary full"
@@ -1835,6 +1840,8 @@ function renderActive() {
       onclick="openLogItem()">
       + LOG ITEM
     </button>
+
+    ${thingsToDoHomeButtonHtml()}
 
     <div class="tabs">
       <button
@@ -3278,6 +3285,12 @@ function showMenu() {
       </button>
 
       <button class="menu-card"
+        onclick="showEngineeringSummary(null, 'menu')">
+        <strong>Engineering Summary</strong>
+        <span>Editable one-page summary to copy into reports</span>
+      </button>
+
+      <button class="menu-card"
 
         onclick="showFollowUps()">
 
@@ -3291,6 +3304,12 @@ function showMenu() {
         onclick="showSupplyList()">
         <strong>Supply List</strong>
         <span>Items to pick up or order</span>
+      </button>
+
+      <button class="menu-card"
+        onclick="showThingsToDo('menu')">
+        <strong>Things to Do</strong>
+        <span>Private truck punch list</span>
       </button>
 
       <button class="menu-card"
@@ -3335,6 +3354,52 @@ function showMenu() {
     </div>
   `;
 }
+
+// Cables Out used to be a panel on Home. It now lives under More / Tools.
+// Read-only status; take and return still happen in cables.html.
+async function showCablesOut() {
+  hideViews();
+  menuView.classList.remove("hidden");
+
+  menuView.innerHTML = `
+    <div class="panel">
+
+      <div class="section-header">
+        <div>
+          <h2 style="margin:0;">Cables Out</h2>
+          <div style="color:#64748b;">
+            TRIAX and TAC-12 currently checked out
+          </div>
+        </div>
+
+        <button class="small-btn"
+          onclick="showMoreTools()">
+          BACK
+        </button>
+      </div>
+
+      <div id="cablesOutContent" style="margin-top:16px;">
+        Loading...
+      </div>
+
+      <button class="primary full"
+        style="margin-top:6px;"
+        onclick="window.location.href='cables.html'">
+        OPEN CABLE CHECKOUT (TAKE / RETURN)
+      </button>
+
+    </div>
+  `;
+
+  await loadDashboardCablesOut();
+
+  const box = document.getElementById("cablesOutContent");
+
+  if (box) {
+    box.innerHTML = dashboardCablesHtml();
+  }
+}
+
 
 function showMoreTools() {
   hideViews();
@@ -3383,6 +3448,12 @@ function showMoreTools() {
           onclick="showReports()">
           <strong>Reports</strong>
           <span>Official show report and turnover reports</span>
+        </button>
+
+        <button class="menu-card"
+          onclick="showCablesOut()">
+          <strong>Cables Out</strong>
+          <span>TRIAX / TAC-12 currently checked out</span>
         </button>
 
         <button class="menu-card"
@@ -3717,6 +3788,18 @@ async function showRequestHistory() {
             }
 
           </div>
+
+          ${
+            statusGroup !== "complete"
+              ? `
+                <button class="small-btn no-print"
+                  style="margin-top:12px;"
+                  onclick="event.stopPropagation(); openCompleteFromHistory(${r.id}, 'list')">
+                  COMPLETE REQUEST
+                </button>
+              `
+              : ""
+          }
 
         </div>
       `;
@@ -4349,7 +4432,8 @@ function noteTypeLabel(type) {
     documentation: "Documentation",
     classification_correction: "Classification Correction",
     equipment_update: "Equipment Update",
-    troubleshooting: "Troubleshooting"
+    troubleshooting: "Troubleshooting",
+    completion: "Completed from History"
   };
 
   return labels[type] || (type || "Note");
@@ -4427,6 +4511,9 @@ async function openRequestDetail(requestId, backContext) {
     </div>
   `;
 
+  const loading = menuView.firstElementChild;
+  const movedOn = () => !loading.isConnected || menuView.classList.contains("hidden");
+
 
   const { data: request, error: requestError } =
     await sb
@@ -4434,6 +4521,11 @@ async function openRequestDetail(requestId, backContext) {
       .select("*")
       .eq("id", requestId)
       .single();
+
+
+  if (movedOn()) {
+    return;
+  }
 
 
   if (requestError) {
@@ -4572,6 +4664,11 @@ const fmt = value =>
         : "OPEN";
 
 
+  if (movedOn()) {
+    return;
+  }
+
+
   menuView.innerHTML = `
     <div class="panel">
 
@@ -4623,6 +4720,17 @@ const fmt = value =>
             >
             Include Photos
           </label>
+
+          ${
+            request.status !== "complete"
+              ? `
+                <button class="small-btn"
+                  onclick="openCompleteFromHistory(${request.id}, 'detail')">
+                  COMPLETE REQUEST
+                </button>
+              `
+              : ""
+          }
 
           <button class="small-btn"
             onclick="openDocumentIncident(${request.id})">
@@ -5170,6 +5278,2201 @@ const fmt = value =>
 
     </div>
   `;
+}
+
+
+// =====================================================================
+// THINGS TO DO — private truck punch list (Phase 2)
+// =====================================================================
+// A to-do list for the TRUCK itself (repairs, purchases, additions,
+// modifications). It is deliberately walled off from everything else:
+//  * not tied to a show, a request, a follow-up or a supply item;
+//  * never read by any report, closeout or the Engineering Summary;
+//  * never shown to requesters (engineering login only, and the database
+//    gives it no access for anonymous users);
+//  * nothing is ever deleted: completing keeps a dated history.
+// Database objects: Things_To_Do, Things_To_Do_History and the private
+// storage bucket things-to-do-photos. If they are not installed yet, this
+// screen says so and Home keeps working.
+//
+// HISTORY IS WRITTEN BY THE DATABASE, never by this page: triggers record
+// every change with the signed-in account's verified engineer name and the
+// server time. This page only sends the fields below plus two optional
+// write-only hints: acting_as (who was chosen on a shared device) and
+// history_note (the completion note).
+
+const TTD_CATEGORIES = ["Repair", "Purchase", "Addition", "Modification", "General"];
+const TTD_ASSIGNMENTS = ["E2", "EIC", "Either"];
+const TTD_PRIORITIES = ["Low", "Normal", "High"];
+const TTD_STATUSES = ["Open", "In Progress", "Complete"];
+const TTD_BUCKET = "things-to-do-photos";
+const TTD_MAX_PHOTOS = 6;
+
+let thingsToDo = [];
+let thingsToDoOpenCount = null;     // null = unknown (not loaded / not installed)
+let thingsToDoMissing = false;      // true when the database objects are not installed
+let thingsToDoLoadError = "";
+let thingsToDoFilter = { status: "active", category: "", assignment: "" };
+let thingsToDoReturn = "home";
+let thingsToDoForm = null;
+let thingsToDoBusy = false;
+let thingsToDoHistoryOpen = new Set();
+
+function ttdIsMissingTable(error) {
+  const text =
+    ((error && (error.message || "")) + " " + ((error && error.code) || ""))
+      .toLowerCase();
+
+  return /does not exist|schema cache|42p01|pgrst205|could not find the table/.test(text);
+}
+
+// Home badge. Never throws, never blocks Home.
+async function loadThingsToDoCount() {
+  try {
+    const { data, error } = await sb
+      .from("Things_To_Do")
+      .select("id")
+      .neq("status", "Complete");
+
+    if (error) {
+      thingsToDoMissing = ttdIsMissingTable(error);
+      thingsToDoOpenCount = null;
+      return;
+    }
+
+    thingsToDoMissing = false;
+    thingsToDoOpenCount = (data || []).length;
+  } catch (e) {
+    thingsToDoOpenCount = null;
+  }
+}
+
+function thingsToDoHomeButtonHtml() {
+  const count =
+    thingsToDoOpenCount !== null && thingsToDoOpenCount !== undefined
+      ? ` <span style="opacity:.85;">(${thingsToDoOpenCount} open)</span>`
+      : "";
+
+  return `
+    <button class="secondary full"
+      id="thingsToDoHomeBtn"
+      style="margin-top:10px;"
+      onclick="showThingsToDo('home')">
+      THINGS TO DO${count}
+    </button>
+  `;
+}
+
+async function showThingsToDo(from) {
+  thingsToDoReturn = from === "menu" ? "menu" : "home";
+
+  hideViews();
+  menuView.classList.remove("hidden");
+
+  menuView.innerHTML = `
+    <div class="panel" id="thingsToDoPanel">
+      Loading...
+    </div>
+  `;
+
+  await loadThingsToDo();
+  renderThingsToDo();
+}
+
+function thingsToDoBack() {
+  if (thingsToDoReturn === "menu") {
+    showMenu();
+  } else {
+    showActive();
+  }
+}
+
+async function loadThingsToDo() {
+  thingsToDoLoadError = "";
+
+  const { data, error } = await sb
+    .from("Things_To_Do")
+    .select("*")
+    .order("created_at", { ascending: true });
+
+  if (error) {
+    console.error("Things to Do could not be loaded:", error);
+    thingsToDoMissing = ttdIsMissingTable(error);
+    thingsToDoLoadError = error.message;
+    thingsToDo = [];
+    return;
+  }
+
+  thingsToDoMissing = false;
+  thingsToDo = data || [];
+  thingsToDoOpenCount =
+    thingsToDo.filter(t => t.status !== "Complete").length;
+}
+
+function ttdPriorityRank(p) {
+  return p === "High" ? 0 : p === "Normal" ? 1 : 2;
+}
+
+function ttdVisibleItems() {
+  const f = thingsToDoFilter;
+
+  return thingsToDo
+    .filter(t => {
+      if (f.status === "active" && t.status === "Complete") return false;
+      if (f.status === "Complete" && t.status !== "Complete") return false;
+      if (f.category && t.category !== f.category) return false;
+      if (f.assignment && t.assignment !== f.assignment) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.status === "Complete" && b.status === "Complete") {
+        return new Date(b.completed_at) - new Date(a.completed_at);
+      }
+
+      const pr = ttdPriorityRank(a.priority) - ttdPriorityRank(b.priority);
+
+      if (pr) return pr;
+
+      return new Date(a.created_at) - new Date(b.created_at);
+    });
+}
+
+function ttdFmt(iso) {
+  return iso ? new Date(iso).toLocaleString() : "—";
+}
+
+function renderThingsToDo() {
+  const panel = document.getElementById("thingsToDoPanel");
+
+  if (!panel) {
+    return;
+  }
+
+  const header = `
+    <div class="section-header">
+      <div>
+        <h2 style="margin:0;">Things to Do</h2>
+        <div style="color:#64748b;">
+          Private truck punch list &mdash; engineering only
+        </div>
+      </div>
+
+      <button class="small-btn" onclick="thingsToDoBack()">
+        BACK
+      </button>
+    </div>
+  `;
+
+  if (thingsToDoMissing) {
+    panel.innerHTML = header + `
+      <div class="completed-card" id="thingsToDoMissingNote"
+        style="border:1px solid #d97706;background:#fef3c7;color:#92400e;">
+        <strong>Things to Do is not set up in the database yet.</strong>
+        <div style="margin-top:6px;">
+          The database update (migration 008) has not been applied. Nothing is
+          wrong with Truck Help &mdash; this list just can't be used until
+          that update is installed.
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (thingsToDoLoadError) {
+    panel.innerHTML = header + `
+      <div class="error">${escapeHtml(thingsToDoLoadError)}</div>
+    `;
+    return;
+  }
+
+  const counts = {
+    Open: thingsToDo.filter(t => t.status === "Open").length,
+    "In Progress": thingsToDo.filter(t => t.status === "In Progress").length,
+    Complete: thingsToDo.filter(t => t.status === "Complete").length
+  };
+
+  const f = thingsToDoFilter;
+  const items = ttdVisibleItems();
+
+  const chip = (value, label) => `
+    <button class="tab ${f.status === value ? "active" : ""}"
+      onclick="ttdSetFilter('status', '${value}')">
+      ${label}
+    </button>
+  `;
+
+  panel.innerHTML = header + `
+    <div style="
+      padding:10px 12px;
+      border-radius:10px;
+      background:#f1f5f9;
+      color:#475569;
+      font-size:13px;
+      margin-bottom:12px;
+    ">
+      Private to engineering. These items never appear in show requests,
+      supplies, follow-ups, reports or the Engineering Summary.
+    </div>
+
+    <button class="primary full" id="ttdAddBtn"
+      onclick="openThingsToDoForm(null)">
+      + ADD ITEM
+    </button>
+
+    <div class="tabs" style="margin-top:14px;">
+      ${chip("active", `TO DO (${counts.Open + counts["In Progress"]})`)}
+      ${chip("Complete", `DONE (${counts.Complete})`)}
+      ${chip("all", "ALL")}
+    </div>
+
+    <div style="
+      display:grid;
+      grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+      gap:10px;
+      margin-bottom:12px;
+    ">
+      <div>
+        <label for="ttdCategoryFilter">Category</label>
+        <select id="ttdCategoryFilter"
+          onchange="ttdSetFilter('category', this.value)">
+          <option value="">All categories</option>
+          ${TTD_CATEGORIES.map(c => `
+            <option value="${c}" ${f.category === c ? "selected" : ""}>${c}</option>
+          `).join("")}
+        </select>
+      </div>
+
+      <div>
+        <label for="ttdAssignmentFilter">Assigned to</label>
+        <select id="ttdAssignmentFilter"
+          onchange="ttdSetFilter('assignment', this.value)">
+          <option value="">Anyone</option>
+          ${TTD_ASSIGNMENTS.map(a => `
+            <option value="${a}" ${f.assignment === a ? "selected" : ""}>${a}</option>
+          `).join("")}
+        </select>
+      </div>
+    </div>
+
+    <div id="ttdList">
+      ${
+        items.length
+          ? items.map(ttdCardHtml).join("")
+          : `<div class="empty">${
+              f.status === "Complete"
+                ? "Nothing completed yet."
+                : "Nothing to do. Add an item with the button above."
+            }</div>`
+      }
+    </div>
+  `;
+
+  ttdLoadVisiblePhotos(items);
+}
+
+function ttdSetFilter(kind, value) {
+  thingsToDoFilter[kind] = value;
+  renderThingsToDo();
+}
+
+function ttdCardHtml(t) {
+  const done = t.status === "Complete";
+
+  const priorityStyle =
+    t.priority === "High"
+      ? "background:#fee2e2;color:#b91c1c;"
+      : t.priority === "Low"
+        ? "background:#e2e8f0;color:#475569;"
+        : "";
+
+  const statusStyle =
+    t.status === "In Progress"
+      ? "background:#fef3c7;color:#92400e;"
+      : done
+        ? "background:#dcfce7;color:#166534;"
+        : "";
+
+  const photos = t.photo_paths || [];
+
+  const nextButtons = done
+    ? `<button class="small-btn" onclick="ttdChangeStatus(${t.id}, 'Open')">REOPEN</button>`
+    : `
+      ${
+        t.status === "Open"
+          ? `<button class="small-btn" onclick="ttdChangeStatus(${t.id}, 'In Progress')">START</button>`
+          : `<button class="small-btn" onclick="ttdChangeStatus(${t.id}, 'Open')">BACK TO OPEN</button>`
+      }
+      <button class="small-btn" onclick="openThingsToDoComplete(${t.id})">COMPLETE</button>
+    `;
+
+  return `
+    <div class="completed-card ttd-card" data-ttd-id="${t.id}"
+      style="border:1px solid #e2e8f0;${t.priority === "High" && !done ? "border-left:6px solid #b91c1c;" : ""}">
+
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
+        <strong style="font-size:17px;${done ? "text-decoration:line-through;color:#64748b;" : ""}">
+          ${escapeHtml(t.title)}
+        </strong>
+
+        <span class="badge" style="${statusStyle}">${escapeHtml(t.status)}</span>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+        <span class="badge type">${escapeHtml(t.category)}</span>
+        <span class="badge type">For: ${escapeHtml(t.assignment)}</span>
+        <span class="badge" style="${priorityStyle}">${escapeHtml(t.priority)}</span>
+      </div>
+
+      ${
+        t.notes
+          ? `<div style="margin-top:10px;white-space:pre-wrap;">${escapeHtml(t.notes)}</div>`
+          : ""
+      }
+
+      ${
+        photos.length
+          ? `<div class="ttd-photos" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+               ${photos.map((p, i) => `
+                 <a class="ttd-photo-link" data-path="${escapeHtml(p)}" target="_blank" rel="noopener"
+                   style="display:block;width:84px;height:84px;border-radius:8px;overflow:hidden;background:#e2e8f0;">
+                   <img alt="Photo ${i + 1}" style="width:100%;height:100%;object-fit:cover;display:block;">
+                 </a>
+               `).join("")}
+             </div>`
+          : ""
+      }
+
+      <div style="color:#64748b;font-size:13px;margin-top:10px;">
+        Added by ${escapeHtml(t.created_by || "—")} · ${escapeHtml(ttdFmt(t.created_at))}
+        ${
+          t.updated_at && t.updated_by && t.updated_at !== t.created_at
+            ? `<br>Last changed by ${escapeHtml(t.updated_by)} · ${escapeHtml(ttdFmt(t.updated_at))}`
+            : ""
+        }
+        ${
+          done
+            ? `<br><strong style="color:#166534;">Completed by ${escapeHtml(t.completed_by || "—")} · ${escapeHtml(ttdFmt(t.completed_at))}</strong>`
+            : ""
+        }
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+        ${nextButtons}
+        <button class="small-btn" onclick="openThingsToDoForm(${t.id})">EDIT</button>
+        <button class="small-btn" onclick="ttdToggleHistory(${t.id})">
+          ${thingsToDoHistoryOpen.has(t.id) ? "HIDE HISTORY" : "HISTORY"}
+        </button>
+      </div>
+
+      <div id="ttdHistory_${t.id}" style="${thingsToDoHistoryOpen.has(t.id) ? "" : "display:none;"}margin-top:10px;"></div>
+    </div>
+  `;
+}
+
+// Signed links for the little thumbnails (bucket is private).
+async function ttdLoadVisiblePhotos(items) {
+  for (const t of items) {
+    const card = document.querySelector(`.ttd-card[data-ttd-id="${t.id}"]`);
+
+    if (!card) continue;
+
+    for (const link of card.querySelectorAll(".ttd-photo-link")) {
+      const path = link.getAttribute("data-path");
+
+      const { data, error } =
+        await sb.storage.from(TTD_BUCKET).createSignedUrl(path, 3600);
+
+      if (error || !data || !data.signedUrl) {
+        link.style.display = "none";
+        continue;
+      }
+
+      link.href = data.signedUrl;
+      link.querySelector("img").src = data.signedUrl;
+    }
+
+  }
+
+  for (const t of items) {
+    if (thingsToDoHistoryOpen.has(t.id)) {
+      ttdRenderHistory(t.id);
+    }
+  }
+}
+
+function ttdToggleHistory(id) {
+  if (thingsToDoHistoryOpen.has(id)) {
+    thingsToDoHistoryOpen.delete(id);
+  } else {
+    thingsToDoHistoryOpen.add(id);
+  }
+
+  renderThingsToDo();
+}
+
+async function ttdRenderHistory(id) {
+  const box = document.getElementById("ttdHistory_" + id);
+
+  if (!box) return;
+
+  box.style.display = "block";
+  box.innerHTML = `<div style="color:#64748b;">Loading history...</div>`;
+
+  const { data, error } = await sb
+    .from("Things_To_Do_History")
+    .select("*")
+    .eq("item_id", id)
+    .order("created_at", { ascending: true });
+
+  if (error) {
+    box.innerHTML = `<div class="error">${escapeHtml(error.message)}</div>`;
+    return;
+  }
+
+  const label = {
+    created: "Added",
+    edited: "Edited",
+    status_changed: "Status",
+    completed: "Completed",
+    reopened: "Reopened"
+  };
+
+  box.innerHTML = (data || []).length
+    ? `<div style="border-top:1px solid #e2e8f0;padding-top:8px;">
+         ${(data || []).map(h => `
+           <div class="ttd-history-row" style="padding:6px 0;font-size:14px;">
+             <strong>${escapeHtml(label[h.event_type] || h.event_type)}</strong>
+             <span style="color:#64748b;">
+               · ${escapeHtml(h.engineer_name || "—")}${
+                    h.acting_as && h.acting_as !== h.engineer_name
+                      ? ` (chosen on this device: ${escapeHtml(h.acting_as)})`
+                      : ""
+                  } · ${escapeHtml(ttdFmt(h.created_at))}
+             </span>
+             ${
+               h.from_status || h.to_status
+                 ? `<div>${escapeHtml(h.from_status || "—")} &rarr; ${escapeHtml(h.to_status || "—")}</div>`
+                 : ""
+             }
+             ${h.summary ? `<div style="white-space:pre-wrap;">${escapeHtml(h.summary)}</div>` : ""}
+           </div>
+         `).join("")}
+       </div>`
+    : `<div style="color:#64748b;">No history recorded.</div>`;
+}
+
+// ---- status changes ---------------------------------------------------
+
+// Informational only: the engineer picked on this device. The database records
+// the VERIFIED signed-in account separately and ignores this for identity.
+function ttdActingAs() {
+  return selectedEngineer ? selectedEngineer.name : null;
+}
+
+async function ttdChangeStatus(id, to, note) {
+  if (thingsToDoBusy) return;
+  thingsToDoBusy = true;
+
+  try {
+    const item = thingsToDo.find(t => t.id === id);
+
+    if (!item || item.status === to) return;
+
+    // The database stamps who/when and writes the history row in the same step.
+    const { error } = await sb
+      .from("Things_To_Do")
+      .update({
+        status: to,
+        acting_as: ttdActingAs(),
+        history_note: (note || "").trim() || null
+      })
+      .eq("id", id);
+
+    if (error) {
+      alert("Could not change the status:\n\n" + error.message);
+      return;
+    }
+
+    await loadThingsToDo();
+    renderThingsToDo();
+  } finally {
+    thingsToDoBusy = false;
+  }
+}
+
+function openThingsToDoComplete(id) {
+  const item = thingsToDo.find(t => t.id === id);
+
+  if (!item) return;
+
+  modal.innerHTML = `
+    <h2>Complete Item</h2>
+
+    <div style="font-weight:800;">${escapeHtml(item.title)}</div>
+
+    <label style="margin-top:14px;">Completion note (optional)</label>
+
+    <textarea id="ttdCompleteNote"
+      placeholder="Example: Installed and tested; spare left in drawer 3"></textarea>
+
+    <button class="primary full" id="ttdCompleteBtn"
+      style="margin-top:14px;"
+      onclick="ttdConfirmComplete(${id})">
+      MARK COMPLETE
+    </button>
+
+    <button class="secondary full" style="margin-top:8px;" onclick="closeModal()">
+      CANCEL
+    </button>
+  `;
+
+  openModal();
+}
+
+async function ttdConfirmComplete(id) {
+  const note = document.getElementById("ttdCompleteNote").value.trim();
+
+  closeModal();
+  await ttdChangeStatus(id, "Complete", note);
+}
+
+// ---- add / edit form --------------------------------------------------
+
+async function openThingsToDoForm(id) {
+  const item = id ? thingsToDo.find(t => t.id === id) : null;
+
+  if (id && !item) return;
+
+  thingsToDoForm = {
+    id: item ? item.id : null,
+    original: item ? JSON.parse(JSON.stringify(item)) : null,
+    keepPaths: item ? [...(item.photo_paths || [])] : [],
+    keepUrls: {},
+    newPhotos: [],
+    reading: 0,
+    saving: false
+  };
+
+  // signed links for the photos already on the item
+  for (const p of thingsToDoForm.keepPaths) {
+    const { data } = await sb.storage.from(TTD_BUCKET).createSignedUrl(p, 3600);
+    thingsToDoForm.keepUrls[p] = data && data.signedUrl ? data.signedUrl : "";
+  }
+
+  const v = item || { title: "", category: "General", assignment: "Either", priority: "Normal", status: "Open", notes: "" };
+
+  const options = (list, current) =>
+    list.map(x => `<option value="${x}" ${x === current ? "selected" : ""}>${x}</option>`).join("");
+
+  modal.innerHTML = `
+    <h2>${item ? "Edit Item" : "Add Item"}</h2>
+
+    <label>What needs doing? (required)</label>
+    <input id="ttdTitle" type="text" maxlength="300"
+      placeholder="Example: Replace cracked cable tray latch"
+      value="${escapeHtml(v.title)}">
+
+    <label style="margin-top:14px;">Category</label>
+    <select id="ttdCategory">${options(TTD_CATEGORIES, v.category)}</select>
+
+    <label style="margin-top:14px;">Assigned to</label>
+    <select id="ttdAssignment">${options(TTD_ASSIGNMENTS, v.assignment)}</select>
+
+    <label style="margin-top:14px;">Priority</label>
+    <select id="ttdPriority">${options(TTD_PRIORITIES, v.priority)}</select>
+
+    ${
+      item
+        ? `<label style="margin-top:14px;">Status</label>
+           <select id="ttdStatus">${options(TTD_STATUSES, v.status)}</select>`
+        : ""
+    }
+
+    <label style="margin-top:14px;">Notes (optional)</label>
+    <textarea id="ttdNotes" maxlength="5000"
+      placeholder="Part numbers, where to buy, measurements...">${escapeHtml(v.notes || "")}</textarea>
+
+    <label style="margin-top:14px;">Photos (optional)</label>
+    <input id="ttdPhotoInput" type="file" accept="image/*" multiple
+      onchange="ttdPhotosChosen(this)">
+
+    <div id="ttdPhotoPreview" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;"></div>
+
+    <div id="ttdFormError" class="error" style="margin-top:8px;"></div>
+
+    <button class="primary full" id="ttdSaveBtn" style="margin-top:14px;"
+      onclick="saveThingsToDoForm()">
+      ${item ? "SAVE CHANGES" : "ADD ITEM"}
+    </button>
+
+    <button class="secondary full" style="margin-top:8px;" onclick="closeThingsToDoForm()">
+      CANCEL
+    </button>
+  `;
+
+  openModal();
+  ttdRenderPhotoPreview();
+}
+
+function closeThingsToDoForm() {
+  if (thingsToDoForm) {
+    thingsToDoForm.newPhotos.forEach(p => URL.revokeObjectURL(p.previewUrl));
+  }
+
+  thingsToDoForm = null;
+  closeModal();
+}
+
+function ttdRenderPhotoPreview() {
+  const box = document.getElementById("ttdPhotoPreview");
+
+  if (!box || !thingsToDoForm) return;
+
+  const f = thingsToDoForm;
+
+  const keep = f.keepPaths.map((p, i) => `
+    <div style="position:relative;width:84px;height:84px;">
+      <img src="${escapeHtml(f.keepUrls[p] || "")}" alt="Saved photo"
+        style="width:84px;height:84px;object-fit:cover;border-radius:8px;background:#e2e8f0;">
+      <button class="small-btn" style="position:absolute;top:2px;right:2px;padding:2px 7px;"
+        onclick="ttdRemoveKeptPhoto(${i})" aria-label="Remove photo">&times;</button>
+    </div>
+  `).join("");
+
+  const added = f.newPhotos.map((p, i) => `
+    <div style="position:relative;width:84px;height:84px;">
+      <img src="${escapeHtml(p.previewUrl)}" alt="New photo"
+        style="width:84px;height:84px;object-fit:cover;border-radius:8px;">
+      <button class="small-btn" style="position:absolute;top:2px;right:2px;padding:2px 7px;"
+        onclick="ttdRemoveNewPhoto(${i})" aria-label="Remove photo">&times;</button>
+    </div>
+  `).join("");
+
+  box.innerHTML =
+    keep + added +
+    (f.reading ? `<div style="color:#64748b;align-self:center;">Reading photo...</div>` : "");
+}
+
+function ttdRemoveKeptPhoto(i) {
+  if (!thingsToDoForm) return;
+  thingsToDoForm.keepPaths.splice(i, 1);
+  ttdRenderPhotoPreview();
+}
+
+function ttdRemoveNewPhoto(i) {
+  if (!thingsToDoForm) return;
+  const [gone] = thingsToDoForm.newPhotos.splice(i, 1);
+  if (gone) URL.revokeObjectURL(gone.previewUrl);
+  ttdRenderPhotoPreview();
+}
+
+// Copies each chosen photo into memory immediately (same reason as the
+// supply list: iPhone/Mac files can change or vanish before upload), and
+// checks it can be displayed.
+async function ttdPhotosChosen(input) {
+  const form = thingsToDoForm;
+
+  if (!form || !input.files) return;
+
+  const files = Array.from(input.files);
+  input.value = "";
+
+  for (const file of files) {
+    if (form.keepPaths.length + form.newPhotos.length >= TTD_MAX_PHOTOS) {
+      alert("Up to " + TTD_MAX_PHOTOS + " photos per item.");
+      break;
+    }
+
+    if (!file.type || !file.type.startsWith("image/")) {
+      alert("Please choose an image file.");
+      continue;
+    }
+
+    if (file.size > SUPPLY_PHOTO_MAX_BYTES) {
+      alert("That image is larger than 10 MB. Please use a smaller image.");
+      continue;
+    }
+
+    form.reading++;
+    ttdRenderPhotoPreview();
+
+    let url = null;
+
+    try {
+      const bytes = await file.arrayBuffer();
+
+      if (!bytes || !bytes.byteLength) {
+        alert("That image is empty. Please choose a different one.");
+        continue;
+      }
+
+      const copy = new File([bytes], file.name || "image", { type: file.type });
+      url = URL.createObjectURL(copy);
+
+      if (!(await decodeSupplyImage(url))) {
+        alert("This image can't be displayed (for example a HEIC photo). Please use a JPG or PNG.");
+        URL.revokeObjectURL(url);
+        url = null;
+        continue;
+      }
+
+      if (thingsToDoForm !== form) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+
+      form.newPhotos.push({ file: copy, previewUrl: url });
+      url = null;
+    } catch (e) {
+      console.error(e);
+      alert("This image can't be read. Please choose it again.");
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+      form.reading = Math.max(0, form.reading - 1);
+      if (thingsToDoForm === form) ttdRenderPhotoPreview();
+    }
+  }
+}
+
+function ttdUuid() {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+async function saveThingsToDoForm() {
+  const form = thingsToDoForm;
+
+  if (!form || form.saving || thingsToDoBusy) return;
+
+  const err = document.getElementById("ttdFormError");
+  err.textContent = "";
+
+  if (form.reading) {
+    err.textContent = "Please wait for the photo to finish loading.";
+    return;
+  }
+
+  const title = document.getElementById("ttdTitle").value.trim();
+
+  if (!title) {
+    err.textContent = "Please describe what needs doing.";
+    return;
+  }
+
+  const vals = {
+    title,
+    category: document.getElementById("ttdCategory").value,
+    assignment: document.getElementById("ttdAssignment").value,
+    priority: document.getElementById("ttdPriority").value,
+    notes: document.getElementById("ttdNotes").value.trim() || null
+  };
+
+  form.saving = true;
+  thingsToDoBusy = true;
+  document.getElementById("ttdSaveBtn").disabled = true;
+
+  const problems = [];
+  const actingAs = ttdActingAs();
+
+  try {
+    let id = form.id;
+    const uploaded = [];
+
+    if (!id) {
+      // ---- new item
+      const { data: created, error } = await sb
+        .from("Things_To_Do")
+        .insert({
+          ...vals,
+          status: "Open",
+          photo_paths: [],
+          acting_as: actingAs
+        })
+        .select("*")
+        .single();
+
+      if (error) {
+        err.textContent = "Could not save: " + error.message;
+        document.getElementById("ttdSaveBtn").disabled = false;
+        return;
+      }
+
+      id = created.id;
+    }
+
+    // ---- photos (uploaded after the row exists so the path can carry its id)
+    for (const p of form.newPhotos) {
+      const path = `${id}/${ttdUuid()}${supplyPhotoExtension(p.file)}`;
+
+      const { error: upError } = await sb.storage
+        .from(TTD_BUCKET)
+        .upload(path, p.file, {
+          cacheControl: "3600",
+          upsert: false,
+          contentType: p.file.type || undefined
+        });
+
+      if (upError) {
+        problems.push("A photo could not be uploaded: " + upError.message);
+      } else {
+        uploaded.push(path);
+      }
+    }
+
+    const finalPaths = [...form.keepPaths, ...uploaded];
+
+    if (form.id) {
+      // ---- edit existing: update fields, status, photos (the database logs what changed)
+      const o = form.original;
+      const statusEl = document.getElementById("ttdStatus");
+      const newStatus = statusEl ? statusEl.value : o.status;
+
+      const patch = {
+        ...vals,
+        status: newStatus,
+        photo_paths: finalPaths,
+        acting_as: actingAs
+      };
+
+      const { error } = await sb
+        .from("Things_To_Do")
+        .update(patch)
+        .eq("id", id);
+
+      if (error) {
+        err.textContent = "Could not save: " + error.message;
+        document.getElementById("ttdSaveBtn").disabled = false;
+        return;
+      }
+    } else if (uploaded.length) {
+      const { error } = await sb
+        .from("Things_To_Do")
+        .update({ photo_paths: finalPaths, acting_as: actingAs })
+        .eq("id", id);
+
+      if (error) {
+        problems.push("The photos were uploaded but could not be attached: " + error.message);
+      }
+    }
+
+    closeThingsToDoForm();
+
+    if (problems.length) {
+      alert("Saved, but:\n\n" + problems.join("\n"));
+    }
+
+    await loadThingsToDo();
+    renderThingsToDo();
+  } finally {
+    form.saving = false;
+    thingsToDoBusy = false;
+  }
+}
+
+
+// =====================================================================
+// ENGINEERING SUMMARY (Phase 3)
+// =====================================================================
+// ONE editable page per show that pulls together what Truck Help already
+// records: issues and their resolutions, repairs and equipment, follow-ups,
+// supplies and show notes. The engineer edits the words, then copies them
+// for (a) the official company report or (b) the Event Manager.
+//
+// It READS the same records, through the same read-only functions, as the
+// Official Engineering Show Report (fetchCloseoutReportSources /
+// buildCloseoutReportData). It changes nothing in those reports, requests,
+// follow-ups or the closeout, and it never reads Things to Do (private).
+// The only thing it can save is the engineer's own edited text
+// (Engineering_Summaries, migration 009 - optional; a draft is also kept
+// on this device). Nothing is ever sent or published automatically.
+//
+// The text uses "== SECTION ==" marker lines. The Event Manager copy is a
+// condensed version of the (edited) text built from those sections.
+
+const ES_SECTION_TITLES = {
+  overview: "OVERVIEW",
+  attention: "NEEDS ATTENTION",
+  resolved: "RESOLVED ISSUES",
+  supplies: "SUPPLIES",
+  notes: "SHOW NOTES",
+  crew: "CREW"
+};
+
+let engineeringSummary = null;
+let engineeringSummaryFrom = "menu";
+let engineeringSummaryDraftTimer = null;
+
+function esDate(iso) {
+  return iso ? new Date(iso).toLocaleDateString() : "";
+}
+
+function esOneLine(text) {
+  return String(text || "").replace(/\s*\n\s*/g, " / ").replace(/\s+/g, " ").trim();
+}
+
+function esIndent(text, spaces) {
+  const pad = " ".repeat(spaces);
+  return String(text).split("\n").map(l => (l ? pad + l : l)).join("\n");
+}
+
+// Pure: report data object in, plain text out. Uses only recorded fields.
+function buildEngineeringSummaryText(data, options = {}) {
+
+  const when = options.preparedAt || new Date();
+  const show = data.show;
+  const c = data.counts;
+
+  const labelText = issue =>
+    (issue.labels || [])
+      .map(l => CLOSEOUT_LABEL_TEXT[l] || l)
+      .join("; ");
+
+  const issueBlock = (issue, n) => {
+
+    const copy = buildCloseoutIssueCopyText(issue);
+    const split = copy.split("\n\nRESOLUTION / STATUS:\n");
+    const request = esOneLine((split[0] || "").replace(/^REQUEST:\n/, ""));
+    const status = esOneLine(split[1] || "");
+
+    const lines = [
+      `${n}. ${issue.title}${labelText(issue) ? "  [" + labelText(issue) + "]" : ""}`,
+      `   Request: ${request}`,
+      `   Resolution / status: ${status}`
+    ];
+
+    const updates = [];
+    const r = issue.request;
+
+    if (r) {
+      (r.notes || []).forEach(note => {
+        updates.push(
+          `${noteTypeLabel(note.type)}` +
+          `${note.by ? ", " + note.by : ""}` +
+          `${note.at ? ", " + esDate(note.at) : ""}: ${esOneLine(note.text)}`
+        );
+      });
+
+      (r.logEntries || []).forEach(e => {
+        updates.push(
+          `Log${e.by ? ", " + e.by : ""}${e.at ? ", " + esDate(e.at) : ""}: ${esOneLine(e.text)}`
+        );
+      });
+
+      (r.officialItems || []).forEach(item => {
+        updates.push(
+          `Official report item (${item.dispositionLabel}): ${esOneLine(item.subject)}` +
+          `${item.summary ? " — " + esOneLine(item.summary) : ""}`
+        );
+      });
+    }
+
+    (issue.followUps || []).forEach(f => {
+      if (f.resolvedAfterCloseout) {
+        const later = f.resolvedAfterCloseout;
+        updates.push(
+          `After close: follow-up resolved${later.at ? " " + esDate(later.at) : ""}` +
+          `${later.by ? " by " + later.by : ""}${later.resolution ? " — " + esOneLine(later.resolution) : ""}`
+        );
+      }
+
+      (f.events || [])
+        .filter(e => e.type !== "discovered" && e.type !== "resolved")
+        .forEach(e => {
+          updates.push(
+            `Follow-up update (${e.label}${e.destination ? " → " + e.destination : ""}` +
+            `${e.at ? ", " + esDate(e.at) : ""}${e.by ? ", " + e.by : ""}): ${esOneLine(e.notes)}`
+          );
+        });
+    });
+
+    updates.forEach(u => lines.push(`   Update: ${u}`));
+
+    return lines.join("\n");
+  };
+
+  const by = section => data.issues.filter(i => i.primarySection === section);
+
+  const block = (title, issues, startAt = 1) =>
+    issues.length
+      ? `-- ${title} (${issues.length}) --\n` +
+        issues.map((i, k) => issueBlock(i, startAt + k)).join("\n\n")
+      : "";
+
+  const out = [];
+
+  // ---- header
+  const dateRange = [
+    show.startDate ? "Start " + esDate(show.startDate + "T12:00:00") : "",
+    show.closedAt ? "Closed " + esDate(show.closedAt) + (show.closedBy ? " by " + show.closedBy : "") : "Show still active"
+  ].filter(Boolean).join(" · ");
+
+  out.push("ENGINEERING SUMMARY");
+  out.push(`${show.name}${show.number ? " (" + show.number + ")" : ""}`);
+
+  if (show.venue) out.push(show.venue);
+  if (show.mainUnit || show.clientNetwork) {
+    out.push(
+      [show.mainUnit ? "Unit: " + show.mainUnit : "",
+       show.clientNetwork ? "Client / network: " + show.clientNetwork : ""]
+        .filter(Boolean).join(" · ")
+    );
+  }
+  out.push(dateRange);
+  out.push(`Prepared ${when.toLocaleDateString()}`);
+
+  // ---- overview
+  const overview = [];
+  overview.push(
+    `${c.newRequestsThisShow} request(s) this show: ${c.requestsCompleted} completed, ${c.requestsOpen} still open.`
+  );
+  overview.push(
+    `${c.distinctIssues} distinct issue(s) in total; ${c.outstandingIssues} outstanding ` +
+    `(${c.outstandingByOrigin.thisShow} from this show, ${c.outstandingByOrigin.carried} carried from earlier shows, ` +
+    `${c.outstandingByOrigin.general} general).`
+  );
+
+  if (c.resolvedFromEarlierShows) {
+    overview.push(`${c.resolvedFromEarlierShows} follow-up(s) from earlier shows were resolved during this show.`);
+  }
+
+  overview.push(`${c.suppliesOutstanding} supply item(s) still to get or order.`);
+
+  if (show.asOf) {
+    overview.push(`Status is as of show close (${esDate(show.asOf)}); anything done afterwards is marked in the text.`);
+  }
+
+  out.push("\n== " + ES_SECTION_TITLES.overview + " ==\n" + overview.join("\n"));
+
+  // ---- needs attention
+  const attention = [];
+
+  const damage = by("truckDamage");
+  const equipment = by("equipment");
+  const open = by("unresolved").concat(by("carried"), by("general"));
+  let n = 1;
+
+  [["Truck damage", damage], ["Repairs and equipment", equipment],
+   ["Other unresolved and outstanding items", open]].forEach(([title, list]) => {
+    const text = block(title, list, n);
+    if (text) {
+      attention.push(text);
+      n += list.length;
+    }
+  });
+
+  if ((data.cablesOut || []).length) {
+    attention.push(
+      `-- Cables still checked out (${data.cablesOut.length}) --\n` +
+      data.cablesOut.map(cb => `- ${cb.type} ${cb.length || ""}${cb.takenAt ? " (out since " + esDate(cb.takenAt) + ")" : ""}`.replace(/\s+\(/, " (")).join("\n")
+    );
+  }
+
+  out.push(
+    "\n== " + ES_SECTION_TITLES.attention + " ==\n" +
+    (attention.length ? attention.join("\n\n") : "Nothing outstanding.")
+  );
+
+  // ---- resolved
+  const resolved = by("completed");
+
+  out.push(
+    "\n== " + ES_SECTION_TITLES.resolved + " ==\n" +
+    (resolved.length
+      ? resolved.map((i, k) => issueBlock(i, n + k)).join("\n\n")
+      : "No resolved issues recorded.")
+  );
+
+  // ---- supplies
+  const supplyLine = item =>
+    `- ${item.item}${item.quantity ? " (qty " + item.quantity + ")" : ""}` +
+    ` — ${item.destination === "purchase" ? "to purchase" : "pick up from shop"}` +
+    ` — ${item.gotIt ? "received" : "STILL NEEDED"}` +
+    `${item.origin && item.origin.type === "carried" ? " — carried from " + item.origin.label : ""}` +
+    `${item.notes ? " — " + esOneLine(item.notes) : ""}`;
+
+  const supplies = (data.supplies.thisShow || []).concat(data.supplies.carried || []);
+
+  out.push(
+    "\n== " + ES_SECTION_TITLES.supplies + " ==\n" +
+    (supplies.length ? supplies.map(supplyLine).join("\n") : "No supply items recorded.") +
+    (data.supplies.statusIsCurrent && supplies.length
+      ? "\n(Received / still-needed is the current status, not the status at close.)"
+      : "")
+  );
+
+  // ---- notes
+  const notes = [];
+
+  (data.engineeringNotes || []).forEach(e => {
+    notes.push(
+      `- ${e.at ? esDate(e.at) : ""}${e.by ? " " + e.by : ""}: ${esOneLine(e.text)}`.replace("- : ", "- ")
+    );
+  });
+
+  (data.officialManualItems || []).forEach(item => {
+    notes.push(
+      `- [${item.dispositionLabel}] ${esOneLine(item.subject)}${item.summary ? " — " + esOneLine(item.summary) : ""}`
+    );
+  });
+
+  if (data.closeoutNotes && data.closeoutNotes.trim()) {
+    notes.push(`- Closeout notes: ${esOneLine(data.closeoutNotes)}`);
+  }
+
+  out.push(
+    "\n== " + ES_SECTION_TITLES.notes + " ==\n" +
+    (notes.length ? notes.join("\n") : "No additional show notes.")
+  );
+
+  // ---- crew
+  const crew = (data.crew || [])
+    .map(m => {
+      const e = m.Engineers || m;
+      return e && e.name ? e.name + (e.role ? " (" + e.role + ")" : "") : "";
+    })
+    .filter(Boolean);
+
+  out.push(
+    "\n== " + ES_SECTION_TITLES.crew + " ==\n" +
+    (crew.length ? crew.join(", ") : "No crew recorded for this show.")
+  );
+
+  return out.join("\n") + "\n";
+}
+
+// Splits summary text on its "== NAME ==" markers. Text before the first
+// marker is the header.
+function esParseSections(text) {
+  const parts = { header: "", sections: {} };
+  const re = /^== (.+?) ==\s*$/gm;
+  let last = 0;
+  let name = null;
+  let m;
+
+  while ((m = re.exec(text)) !== null) {
+    const chunk = text.slice(last, m.index);
+
+    if (name === null) {
+      parts.header = chunk;
+    } else {
+      parts.sections[name] = chunk.trim();
+    }
+
+    name = m[1];
+    last = re.lastIndex;
+  }
+
+  if (name === null) {
+    parts.header = text;
+  } else {
+    parts.sections[name] = text.slice(last).trim();
+  }
+
+  return parts;
+}
+
+// Condensed copy for the Event Manager: header, overview, what needs
+// attention and supplies. Detail of resolved work, notes and crew stays in
+// the company-report version. If the markers were edited away, the whole
+// text is used instead (never an empty copy).
+function buildEventManagerText(text) {
+  const parts = esParseSections(text);
+  const keep = [
+    ES_SECTION_TITLES.overview,
+    ES_SECTION_TITLES.attention,
+    ES_SECTION_TITLES.supplies
+  ].filter(t => parts.sections[t]);
+
+  if (!keep.length) {
+    return text.trim() + "\n";
+  }
+
+  const resolvedText = parts.sections[ES_SECTION_TITLES.resolved];
+  const resolvedCount = resolvedText
+    ? (resolvedText.match(/^\d+\. /gm) || []).length
+    : 0;
+
+  return (
+    parts.header.trim() + "\n\n" +
+    keep.map(t => `${t}\n${parts.sections[t]}`).join("\n\n") +
+    (resolvedCount
+      ? `\n\n${resolvedCount} resolved issue(s) — full details are in the engineering report.`
+      : "") +
+    "\n"
+  );
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    try {
+      const helper = document.createElement("textarea");
+      helper.value = text;
+      helper.setAttribute("readonly", "");
+      helper.style.position = "fixed";
+      helper.style.opacity = "0";
+      document.body.appendChild(helper);
+      helper.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(helper);
+      return ok;
+    } catch (e2) {
+      return false;
+    }
+  }
+}
+
+function esDraftKey(showId) {
+  return "truckHelpSummaryDraft_" + showId;
+}
+
+async function showEngineeringSummary(showId, from) {
+  hideViews();
+  menuView.classList.remove("hidden");
+
+  menuView.innerHTML = `<div class="panel" id="engSummaryPanel">Building summary...</div>`;
+
+  const { data: shows, error: showsError } = await sb
+    .from("Shows")
+    .select("id, show_name, show_number, venue, active, closed_at, start_date, created_at")
+    .order("start_date", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  const panel = document.getElementById("engSummaryPanel");
+
+  if (showsError) {
+    panel.innerHTML = `<div class="error">${escapeHtml(showsError.message)}</div>`;
+    return;
+  }
+
+  const list = shows || [];
+
+  if (!list.length) {
+    panel.innerHTML = `
+      <div class="section-header">
+        <h2 style="margin:0;">Engineering Summary</h2>
+        <button class="small-btn" onclick="engineeringSummaryBack()">BACK</button>
+      </div>
+      <div class="empty">No shows found.</div>`;
+    return;
+  }
+
+  // Remember where the engineer came from so BACK returns there.
+  engineeringSummaryFrom = from === "reports" ? "reports" : (from === "menu" ? "menu" : engineeringSummaryFrom);
+
+  const wanted =
+    showId ||
+    (currentShow ? currentShow.id : null) ||
+    list[0].id;
+
+  const target =
+    list.find(s => String(s.id) === String(wanted)) || list[0];
+
+  try {
+    const { data: show, error } = await sb
+      .from("Shows")
+      .select("*")
+      .eq("id", target.id)
+      .single();
+
+    if (error) throw new Error(error.message);
+
+    const asOf = !show.active && show.closed_at ? show.closed_at : null;
+    const sources = await fetchCloseoutReportSources(show, { asOf });
+    const data = buildCloseoutReportData(show, sources, show.active ? "" : (show.closeout_notes || ""));
+    const generated = buildEngineeringSummaryText(data);
+
+    // saved text (optional table)
+    let saved = null;
+    let saveAvailable = true;
+
+    const { data: savedRow, error: savedError } = await sb
+      .from("Engineering_Summaries")
+      .select("*")
+      .eq("show_id", show.id)
+      .maybeSingle();
+
+    if (savedError) {
+      // Table not installed => the page still works, it just cannot save.
+      saveAvailable = !ttdIsMissingTable(savedError);
+
+      if (saveAvailable) {
+        console.error(savedError);
+      }
+    } else {
+      saved = savedRow || null;
+    }
+
+    let draft = null;
+
+    try {
+      draft = JSON.parse(localStorage.getItem(esDraftKey(show.id)) || "null");
+    } catch (e) {
+      draft = null;
+    }
+
+    let text = generated;
+    let origin = "built";
+
+    if (saved) {
+      text = saved.summary_text;
+      origin = "saved";
+    }
+
+    if (draft && draft.text && draft.text !== text && (!saved || new Date(draft.at) > new Date(saved.updated_at))) {
+      text = draft.text;
+      origin = "draft";
+    }
+
+    engineeringSummary = {
+      showId: show.id,
+      show,
+      shows: list,
+      data,
+      generated,
+      saved,
+      saveAvailable,
+      text,
+      origin,
+      dirty: origin === "draft",
+      saving: false
+    };
+
+    renderEngineeringSummary();
+  } catch (e) {
+    console.error(e);
+    panel.innerHTML = `
+      <div class="section-header">
+        <h2 style="margin:0;">Engineering Summary</h2>
+        <button class="small-btn" onclick="engineeringSummaryBack()">BACK</button>
+      </div>
+      <div class="error">The summary could not be built: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+function engineeringSummaryBack() {
+  if (engineeringSummaryFrom === "reports" && engineeringSummary) {
+    showReports(engineeringSummary.showId);
+  } else {
+    showMenu();
+  }
+}
+
+function esStatusLine() {
+  const s = engineeringSummary;
+
+  if (s.dirty) {
+    return s.saveAvailable
+      ? "Edited — not saved yet (a draft is kept on this device)."
+      : "Edited. Saving to the database is not set up yet; a draft is kept on this device.";
+  }
+
+  if (s.saved) {
+    return `Saved by ${s.saved.updated_by || "—"} · ${new Date(s.saved.updated_at).toLocaleString()}`;
+  }
+
+  return s.saveAvailable
+    ? "Built from the current records. Not saved yet."
+    : "Built from the current records. Saving is not set up yet (database update 009); copy it out when you are happy with it.";
+}
+
+function renderEngineeringSummary() {
+  const panel = document.getElementById("engSummaryPanel");
+  const s = engineeringSummary;
+
+  if (!panel || !s) return;
+
+  panel.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2 style="margin:0;">Engineering Summary</h2>
+        <div style="color:#64748b;">
+          One page: issues, fixes, follow-ups, supplies and notes
+        </div>
+      </div>
+
+      <button class="small-btn" onclick="engineeringSummaryBack()">BACK</button>
+    </div>
+
+    <label for="esShowSelect">Show</label>
+    <select id="esShowSelect" onchange="showEngineeringSummary(this.value)">
+      ${s.shows.map(x => `
+        <option value="${x.id}" ${String(x.id) === String(s.showId) ? "selected" : ""}>
+          ${escapeHtml(x.show_name)}${x.venue ? " — " + escapeHtml(x.venue) : ""}${x.active ? " — ACTIVE" : ""}
+        </option>
+      `).join("")}
+    </select>
+
+    <div id="esStatus" style="color:#64748b;font-size:14px;margin:10px 0 6px;">
+      ${escapeHtml(esStatusLine())}
+    </div>
+
+    <label for="esText">Summary (you can edit this text)</label>
+    <textarea id="esText" rows="22" spellcheck="true"
+      style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px;line-height:1.45;"
+      oninput="esEdited()">${escapeHtml(s.text)}</textarea>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-top:12px;">
+      <button class="primary" id="esCopyCompany" onclick="esCopy('company', this)">
+        COPY FOR COMPANY REPORT
+      </button>
+
+      <button class="primary" id="esCopyEvent" onclick="esCopy('event', this)">
+        COPY FOR EVENT MANAGER
+      </button>
+
+      <button class="secondary" id="esSave" onclick="saveEngineeringSummary()">
+        SAVE MY EDITS
+      </button>
+
+      <button class="secondary" id="esRebuild" onclick="rebuildEngineeringSummary()">
+        REBUILD FROM RECORDS
+      </button>
+    </div>
+
+    <div style="color:#64748b;font-size:13px;margin-top:10px;">
+      Nothing is sent or published from here &mdash; you copy the text and paste it
+      where it belongs. Private Things to Do items are never included.
+      The Official Engineering Show Report is unchanged:
+      <a href="#" onclick="showReports(${s.showId}); return false;">open the Official Report</a>.
+    </div>
+
+    <details style="margin-top:14px;" id="esEventDetails">
+      <summary style="font-weight:800;cursor:pointer;">
+        Preview what the Event Manager copy will contain
+      </summary>
+      <pre id="esEventPreview"
+        style="white-space:pre-wrap;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;margin-top:8px;font-size:13px;"></pre>
+    </details>
+  `;
+
+  esRefreshEventPreview();
+}
+
+function esRefreshEventPreview() {
+  const box = document.getElementById("esEventPreview");
+  const area = document.getElementById("esText");
+
+  if (box && area) {
+    box.textContent = buildEventManagerText(area.value);
+  }
+}
+
+function esEdited() {
+  const s = engineeringSummary;
+  const area = document.getElementById("esText");
+
+  if (!s || !area) return;
+
+  s.text = area.value;
+  s.dirty = true;
+
+  const status = document.getElementById("esStatus");
+  if (status) status.textContent = esStatusLine();
+
+  esRefreshEventPreview();
+
+  // keep a draft on this device (survives a dropped connection / refresh)
+  clearTimeout(engineeringSummaryDraftTimer);
+  engineeringSummaryDraftTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(
+        esDraftKey(s.showId),
+        JSON.stringify({ text: s.text, at: new Date().toISOString() })
+      );
+    } catch (e) {
+      // storage unavailable: the page still works
+    }
+  }, 400);
+}
+
+async function esCopy(kind, button) {
+  const area = document.getElementById("esText");
+
+  if (!area) return;
+
+  const text = kind === "event"
+    ? buildEventManagerText(area.value)
+    : area.value.trim() + "\n";
+
+  const ok = await copyTextToClipboard(text);
+
+  if (!ok) {
+    window.prompt("Copy this text (Cmd/Ctrl + C):", text);
+    return;
+  }
+
+  if (button) {
+    const original = button.dataset.label || button.textContent;
+    button.dataset.label = original;
+    button.textContent = "COPIED";
+    setTimeout(() => { button.textContent = original; }, 1500);
+  }
+}
+
+async function saveEngineeringSummary() {
+  const s = engineeringSummary;
+
+  if (!s || s.saving) return;
+
+  if (!s.saveAvailable) {
+    alert(
+      "Saving is not set up in the database yet (update 009).\n\n" +
+      "Your edits are kept as a draft on this device. Use the copy buttons to take the text with you."
+    );
+    return;
+  }
+
+  s.saving = true;
+
+  try {
+    const text = document.getElementById("esText").value;
+    const who = selectedEngineer ? selectedEngineer.name : null;
+    let error;
+
+    if (s.saved) {
+      ({ error } = await sb
+        .from("Engineering_Summaries")
+        .update({ summary_text: text, updated_by: who })
+        .eq("id", s.saved.id));
+    } else {
+      ({ error } = await sb
+        .from("Engineering_Summaries")
+        .insert({
+          show_id: s.showId,
+          summary_text: text,
+          created_by: who,
+          updated_by: who,
+          last_generated_at: new Date().toISOString()
+        }));
+    }
+
+    if (error) {
+      alert("Could not save:\n\n" + error.message);
+      return;
+    }
+
+    try { localStorage.removeItem(esDraftKey(s.showId)); } catch (e) {}
+
+    const { data: row } = await sb
+      .from("Engineering_Summaries")
+      .select("*")
+      .eq("show_id", s.showId)
+      .maybeSingle();
+
+    s.saved = row || null;
+    s.text = text;
+    s.dirty = false;
+
+    const status = document.getElementById("esStatus");
+    if (status) status.textContent = esStatusLine();
+  } finally {
+    s.saving = false;
+  }
+}
+
+async function rebuildEngineeringSummary() {
+  const s = engineeringSummary;
+
+  if (!s) return;
+
+  const area = document.getElementById("esText");
+  const edited = area && area.value !== s.generated;
+
+  if (edited && !confirm(
+    "Rebuild the summary from the current records?\n\n" +
+    "This replaces the text on screen, including any edits you made. " +
+    "(A saved version stays saved until you save again.)"
+  )) {
+    return;
+  }
+
+  try { localStorage.removeItem(esDraftKey(s.showId)); } catch (e) {}
+
+  const show = s.show;
+  const asOf = !show.active && show.closed_at ? show.closed_at : null;
+
+  // fresh read of the show row and records
+  const { data: freshShow } = await sb.from("Shows").select("*").eq("id", s.showId).single();
+  const sources = await fetchCloseoutReportSources(freshShow || show, { asOf });
+  s.data = buildCloseoutReportData(freshShow || show, sources, show.active ? "" : (show.closeout_notes || ""));
+  s.generated = buildEngineeringSummaryText(s.data);
+  s.text = s.generated;
+  s.dirty = !!s.saved;     // differs from what is saved
+  s.origin = "built";
+
+  renderEngineeringSummary();
+}
+
+
+// =====================================================================
+// COMPLETE A REQUEST DIRECTLY FROM REQUEST HISTORY
+// =====================================================================
+// Works on any open / in-progress request from any show. It records the
+// resolution, who resolved it, when, how the fix was confirmed, and lets
+// the engineer update the follow-ups linked to that request - in one step.
+//
+// Safety rules (do not weaken):
+//  * show_id is NEVER sent: a request keeps its original show.
+//  * A finalized (closed) show's report is rebuilt "as of" the close time,
+//    so a completion time before that close would silently rewrite it.
+//    For a closed show the completion time cannot be earlier than the
+//    close; the request then reads as "completed after close", which the
+//    existing report already shows separately. Shows.closeout_* snapshot
+//    counters are never touched.
+//  * The update only succeeds if the request is still not complete, so two
+//    engineers cannot both complete it.
+
+let historyComplete = null;
+let historyCompleteAtTouched = false;
+let completeFromHistoryInProgress = false;
+
+function toLocalInputValue(date) {
+  const pad = n => String(n).padStart(2, "0");
+
+  return (
+    date.getFullYear() + "-" +
+    pad(date.getMonth() + 1) + "-" +
+    pad(date.getDate()) + "T" +
+    pad(date.getHours()) + ":" +
+    pad(date.getMinutes())
+  );
+}
+
+const HISTORY_CONFIRMATION_CHOICES = [
+  { value: "engineer_verified", label: "Verified working by engineer" },
+  { value: "requester_confirmed", label: "Confirmed working with requester" },
+  { value: "not_confirmed", label: "Not yet confirmed" }
+];
+
+function historyConfirmationLabel(value) {
+  const match =
+    HISTORY_CONFIRMATION_CHOICES.find(c => c.value === value);
+
+  return match ? match.label : (value || "");
+}
+
+async function openCompleteFromHistory(requestId, source) {
+
+  // The screen the engineer tapped from, so a late reload cannot replace a different one.
+  const screen = menuView.firstElementChild;
+
+  const { data: request, error: requestError } =
+    await sb
+      .from("Requests")
+      .select("*")
+      .eq("id", requestId)
+      .single();
+
+  if (requestError) {
+    alert("Could not load the request:\n\n" + requestError.message);
+    return;
+  }
+
+  if (request.status === "complete") {
+    alert("Request #" + request.id + " is already complete.");
+    await refreshAfterHistoryComplete(request.id, source, screen);
+    return;
+  }
+
+  let show = null;
+
+  if (request.show_id) {
+    const { data: showRow } =
+      await sb
+        .from("Shows")
+        .select("*")
+        .eq("id", request.show_id)
+        .maybeSingle();
+
+    show = showRow || null;
+  }
+
+  const { data: linked, error: linkedError } =
+    await sb
+      .from("Follow_Ups")
+      .select("*")
+      .eq("request_id", request.id)
+      .eq("status", "open")
+      .order("created_at", { ascending: true });
+
+  if (linkedError) {
+    console.error(linkedError);
+  }
+
+  await loadEngineers();
+
+  const finalized =
+    !!(show && show.active === false && show.closed_at);
+
+  const now = new Date();
+
+  // Earliest allowed completion time.
+  let minDate =
+    request.created_at ? new Date(request.created_at) : null;
+
+  if (finalized) {
+    const closed = new Date(show.closed_at);
+
+    if (!minDate || closed > minDate) {
+      minDate = closed;
+    }
+  }
+
+  historyComplete = {
+    request,
+    show,
+    finalized,
+    source: source || "list",
+    followUps: linked || [],
+    minIso: minDate ? minDate.toISOString() : null
+  };
+
+  historyCompleteAtTouched = false;
+
+  const defaultEngineerId =
+    selectedEngineer ? String(selectedEngineer.id) : "";
+
+  modal.innerHTML = `
+    <h2>Complete Request #${escapeHtml(String(request.id))}</h2>
+
+    <div style="
+      padding:10px 12px;
+      border:1px solid #cbd5e1;
+      border-radius:10px;
+      background:#f8fafc;
+      line-height:1.5;
+    ">
+      <div>
+        <strong>${escapeHtml(show ? (show.show_name || "") : "Unknown show")}</strong>
+        ${show && show.show_number ? " — " + escapeHtml(show.show_number) : ""}
+      </div>
+      <div>${escapeHtml(request.description || "—")}</div>
+      <div style="color:#64748b;font-size:13px;">
+        ${escapeHtml(request.requester_name || "")}
+        ${request.department ? " · " + escapeHtml(request.department) : ""}
+        ${request.location ? " · " + escapeHtml(request.location) : ""}
+      </div>
+    </div>
+
+    ${
+      finalized
+        ? `<div id="hcFinalizedNote" style="
+             margin-top:10px;
+             padding:10px 12px;
+             border-radius:10px;
+             background:#fef3c7;
+             border:1px solid #d97706;
+             color:#92400e;
+             font-size:14px;
+           ">
+             This show is closed and its report is final. The request keeps
+             its original show; the completion is recorded as happening
+             <strong>after the show closed</strong> and the final report is
+             not changed.
+           </div>`
+        : ""
+    }
+
+    <label style="margin-top:14px;">Resolution (required)</label>
+
+    <textarea id="hcResolution"
+      placeholder="What was done to resolve it?">${escapeHtml(request.resolution_notes || "")}</textarea>
+
+    <label style="margin-top:14px;">Resolved by</label>
+
+    <select id="hcEngineer">
+      ${activeEngineers.map(e => `
+        <option value="${escapeHtml(String(e.id))}"
+          ${String(e.id) === defaultEngineerId ? "selected" : ""}>
+          ${escapeHtml(e.name)}${e.role ? " — " + escapeHtml(e.role) : ""}
+        </option>
+      `).join("")}
+    </select>
+
+    <label style="margin-top:14px;">Completed at</label>
+
+    <input id="hcCompletedAt" type="datetime-local"
+      value="${escapeHtml(toLocalInputValue(finalized && minDate > now ? minDate : now))}"
+      ${minDate ? `min="${escapeHtml(toLocalInputValue(minDate))}"` : ""}
+      max="${escapeHtml(toLocalInputValue(new Date(now.getTime() + 60000)))}"
+      oninput="historyCompleteAtTouched = true">
+
+    <div style="color:#64748b;font-size:13px;margin-top:4px;">
+      Leave as-is for right now.
+    </div>
+
+    <label style="margin-top:14px;">Confirmation</label>
+
+    <select id="hcConfirmation">
+      ${HISTORY_CONFIRMATION_CHOICES.map((c, i) => `
+        <option value="${escapeHtml(c.value)}" ${i === 0 ? "selected" : ""}>
+          ${escapeHtml(c.label)}
+        </option>
+      `).join("")}
+    </select>
+
+    ${
+      historyComplete.followUps.length
+        ? `
+          <div style="
+            margin-top:16px;
+            padding:12px;
+            border:1px solid #cbd5e1;
+            border-radius:10px;
+            background:#f8fafc;
+          ">
+            <div style="font-weight:900;margin-bottom:6px;">
+              Linked follow-ups (${historyComplete.followUps.length} open)
+            </div>
+
+            ${historyComplete.followUps.map(f => `
+              <div style="padding:8px 0;border-top:1px solid #e2e8f0;">
+                <div style="font-weight:800;">
+                  ${escapeHtml(f.title || "")}
+                </div>
+                <div style="color:#64748b;font-size:13px;">
+                  ${escapeHtml(f.category || "")}
+                  ${f.next_action ? " · Next: " + escapeHtml(f.next_action) : ""}
+                </div>
+
+                <select id="hcFuAction_${f.id}"
+                  style="margin-top:6px;"
+                  onchange="document.getElementById('hcFuText_${f.id}').style.display = this.value === 'leave' ? 'none' : 'block'">
+                  <option value="leave" selected>Leave open</option>
+                  <option value="note">Add an update (stays open)</option>
+                  <option value="resolve">Mark resolved</option>
+                </select>
+
+                <input id="hcFuText_${f.id}" type="text"
+                  placeholder="Update / resolution"
+                  style="display:none;margin-top:6px;">
+              </div>
+            `).join("")}
+          </div>
+        `
+        : ""
+    }
+
+    <label style="display:flex;align-items:center;gap:10px;margin-top:16px;">
+      <input id="hcConfirmCheck" type="checkbox" style="width:auto;">
+      I confirm this request is resolved
+    </label>
+
+    <div id="hcError" class="error" style="margin-top:8px;"></div>
+
+    <button class="primary full" id="hcSaveBtn"
+      style="margin-top:14px;"
+      onclick="completeFromHistory()">
+      COMPLETE REQUEST
+    </button>
+
+    <button class="secondary full"
+      style="margin-top:8px;"
+      onclick="closeModal()">
+      CANCEL
+    </button>
+  `;
+
+  openModal();
+}
+
+
+async function completeFromHistory() {
+  if (completeFromHistoryInProgress) {
+    return;
+  }
+  completeFromHistoryInProgress = true;
+  try {
+    await completeFromHistoryImpl();
+  } finally {
+    completeFromHistoryInProgress = false;
+  }
+}
+
+
+async function completeFromHistoryImpl() {
+
+  const ctx = historyComplete;
+
+  if (!ctx) {
+    return;
+  }
+
+  const errorBox = document.getElementById("hcError");
+  const fail = message => { errorBox.textContent = message; };
+
+  fail("");
+
+  const request = ctx.request;
+
+  const resolution =
+    document.getElementById("hcResolution").value.trim();
+
+  if (!resolution) {
+    fail("Please enter the resolution.");
+    return;
+  }
+
+  const engineerId =
+    document.getElementById("hcEngineer").value;
+
+  const engineer =
+    activeEngineers.find(e => String(e.id) === String(engineerId));
+
+  if (!engineer) {
+    fail("Please choose who resolved it.");
+    return;
+  }
+
+  const confirmation =
+    document.getElementById("hcConfirmation").value;
+
+  const typed =
+    document.getElementById("hcCompletedAt").value;
+
+  const completedDate =
+    historyCompleteAtTouched && typed
+      ? new Date(typed)
+      : new Date();
+
+  if (isNaN(completedDate.getTime())) {
+    fail("The completion time is not valid.");
+    return;
+  }
+
+  if (completedDate.getTime() > Date.now() + 120000) {
+    fail("The completion time cannot be in the future.");
+    return;
+  }
+
+  if (
+    ctx.minIso &&
+    completedDate.getTime() < new Date(ctx.minIso).getTime() - 60000
+  ) {
+    fail(
+      ctx.finalized
+        ? "This show is closed and its report is final. The completion time cannot be before the show closed (" +
+          new Date(ctx.minIso).toLocaleString() + ")."
+        : "The completion time cannot be before the request was submitted (" +
+          new Date(ctx.minIso).toLocaleString() + ")."
+    );
+    return;
+  }
+
+  // A time inside the clock-skew slack is nudged to the boundary.
+  if (ctx.minIso && completedDate < new Date(ctx.minIso)) {
+    completedDate.setTime(new Date(ctx.minIso).getTime());
+  }
+
+  if (!document.getElementById("hcConfirmCheck").checked) {
+    fail("Please tick the confirmation box to complete the request.");
+    return;
+  }
+
+  // Collect the follow-up updates and validate them before writing anything.
+  const followUpPlans = [];
+
+  for (const f of ctx.followUps) {
+    const action = document.getElementById("hcFuAction_" + f.id).value;
+    const text = document.getElementById("hcFuText_" + f.id).value.trim();
+
+    if (action === "leave") {
+      continue;
+    }
+
+    if (!text) {
+      fail(
+        action === "resolve"
+          ? "Enter the resolution for follow-up \"" + (f.title || f.id) + "\"."
+          : "Enter the update text for follow-up \"" + (f.title || f.id) + "\"."
+      );
+      return;
+    }
+
+    followUpPlans.push({ followUp: f, action, text });
+  }
+
+  const completedIso = completedDate.toISOString();
+  const recordedBy = selectedEngineer ? selectedEngineer.name : null;
+
+  document.getElementById("hcSaveBtn").disabled = true;
+
+  // 1. The request itself. Only succeeds while it is still not complete.
+  //    Note: no show_id here, on purpose.
+  const { data: updatedRows, error: updateError } =
+    await sb
+      .from("Requests")
+      .update({
+        status: "complete",
+        completed_at: completedIso,
+        completed_by: engineer.name,
+        resolution_notes: resolution
+      })
+      .eq("id", request.id)
+      .neq("status", "complete")
+      .select("id");
+
+  if (updateError) {
+    document.getElementById("hcSaveBtn").disabled = false;
+    fail("Could not complete the request: " + updateError.message);
+    return;
+  }
+
+  if (!updatedRows || !updatedRows.length) {
+    document.getElementById("hcSaveBtn").disabled = false;
+    fail("This request was already completed by someone else. Close this window to refresh.");
+    return;
+  }
+
+  const problems = [];
+
+  // 2. Permanent history note on the request.
+  const noteLines = [
+    "Completed from Request History.",
+    "Resolved by: " + engineer.name +
+      (recordedBy && recordedBy !== engineer.name
+        ? " (recorded by " + recordedBy + ")"
+        : ""),
+    "Completed at: " + completedDate.toLocaleString(),
+    "Confirmation: " + historyConfirmationLabel(confirmation)
+  ];
+
+  if (ctx.finalized) {
+    noteLines.push(
+      "Show was already closed; completed after close. " +
+      "The final show report was not changed."
+    );
+  }
+
+  followUpPlans.forEach(plan => {
+    noteLines.push(
+      "Follow-up #" + plan.followUp.id +
+      (plan.action === "resolve" ? " resolved: " : " updated: ") +
+      plan.text
+    );
+  });
+
+  const { error: noteError } =
+    await sb
+      .from("Request_Notes")
+      .insert({
+        request_id: request.id,
+        show_id: currentShow ? currentShow.id : null,
+        note_type: "completion",
+        notes: noteLines.join("\n"),
+        created_by: recordedBy
+      });
+
+  if (noteError) {
+    problems.push("The history note could not be saved: " + noteError.message);
+  }
+
+  // 3. Linked follow-up updates.
+  for (const plan of followUpPlans) {
+
+    const f = plan.followUp;
+
+    if (plan.action === "resolve") {
+
+      const { error: resolveError } =
+        await sb
+          .from("Follow_Ups")
+          .update({
+            status: "resolved",
+            resolved_at: completedIso,
+            resolved_by: engineer.name,
+            resolution: plan.text
+          })
+          .eq("id", f.id)
+          .eq("status", "open");
+
+      if (resolveError) {
+        problems.push(
+          "Follow-up \"" + (f.title || f.id) + "\" could not be resolved: " +
+          resolveError.message
+        );
+        continue;
+      }
+    }
+
+    const { error: eventError } =
+      await sb
+        .from("Follow_Up_Events")
+        .insert({
+          follow_up_id: f.id,
+          show_id: currentShow ? currentShow.id : null,
+          event_type: plan.action === "resolve" ? "resolved" : "note",
+          event_at: completedIso,
+          notes: plan.text,
+          created_by: engineer.name
+        });
+
+    if (eventError) {
+      problems.push(
+        "The history entry for follow-up \"" + (f.title || f.id) +
+        "\" could not be saved: " + eventError.message
+      );
+    }
+  }
+
+  closeModal();
+
+  if (problems.length) {
+    alert(
+      "Request #" + request.id + " was completed, but:\n\n" +
+      problems.join("\n")
+    );
+  }
+
+  const source = ctx.source;
+  historyComplete = null;
+
+  // The screen the engineer completed from. Reloading takes a while on a slow
+  // connection, and they may move on before it finishes.
+  const screen = menuView.firstElementChild;
+
+  await loadRequests();
+  await refreshAfterHistoryComplete(request.id, source, screen);
+}
+
+
+async function refreshAfterHistoryComplete(requestId, source, screen) {
+
+  // Gone to another screen: leave it alone. The completion is already saved.
+  if (screen && (!screen.isConnected || menuView.classList.contains("hidden"))) {
+    return;
+  }
+
+  if (source === "detail") {
+    await openRequestDetail(requestId);
+    return;
+  }
+
+  // Back to the list, keeping the search and filters the engineer had.
+  const keep = {};
+
+  ["historySearch", "historyDepartment", "historyStatus",
+   "historyEngineer", "historyPriority"].forEach(id => {
+    const el = document.getElementById(id);
+    keep[id] = el ? el.value : "";
+  });
+
+  await showRequestHistory();
+
+  Object.keys(keep).forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.value = keep[id];
+    }
+  });
+
+  if (typeof filterRequestHistory === "function") {
+    filterRequestHistory();
+  }
 }
 
 
@@ -10936,10 +13239,17 @@ async function showReports(selectedShowId = null, selectedType = 'official', bac
           </div>
         </div>
 
-        <button class="small-btn"
-          onclick="${backOnclick}">
-          BACK
-        </button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="small-btn"
+            onclick="showEngineeringSummary(document.getElementById('reportShowSelect') ? document.getElementById('reportShowSelect').value : null, 'reports')">
+            ENGINEERING SUMMARY
+          </button>
+
+          <button class="small-btn"
+            onclick="${backOnclick}">
+            BACK
+          </button>
+        </div>
       </div>
 
       ${

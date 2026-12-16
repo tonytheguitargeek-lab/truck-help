@@ -1,0 +1,20 @@
+# GitHub Pages (Jekyll) publishing scope for Truck Help.
+# Everything in this repository's root is public on the internet unless it is listed here.
+# Internal material (project notes, server-function source, release documentation, SQL migrations and test evidence)
+# must NOT be published. Release documentation, migrations and tests live in a separate private repository
+# and are not in this repository at all; the entries below are a second line of defence.
+exclude:
+  - CLAUDE.md
+  - supabase
+  - release
+  - tests
+  - docs
+  - README.md
+  - "*.sql"
+  - "*.md"
+  - "*.log"
+  - "*.pem"
+  - "*.env"
+  - node_modules
+# Old rollback copies (engineer.before-*.html, *.before-v1.*) are still published, as they are in production today.
+# Whether to unpublish them is a decision for Tony: to do so, add  "*.before-*"  and  "*.before-followups.html"  above.
